@@ -106,7 +106,7 @@ The application also provides authenticated scan history, PDF reporting and a se
 
 </div>
 
-**1. Provide the agreement.** Paste contract text into the extension or read the current webpage. The application accepts text of up to 200,000 characters.
+**1. Provide the agreement.** Paste contract text into the extension or read the current webpage. The extension keeps the full input visible and blocks submission above 200,000 characters. Shorten oversized text manually before submitting. Results apply only to the submitted text.
 
 **2. Request analysis.** The authenticated extension submits the text to the Express backend. Long inputs are divided into overlapping sections for processing.
 
@@ -264,7 +264,15 @@ sequenceDiagram
     end
 ```
 
-The backend validates supporting quotations against the supplied text. This is a consistency check, not a guarantee that the model's interpretation is legally correct.
+### How analysis verification works
+
+New analyses require a risk level and a nonempty summary. Every finding needs a category, severity, explanation and quotation from its section. Verification allows whitespace differences. Older saved scans remain readable.
+
+For overlapping sections, the backend combines matching categories and quotations, keeping the higher severity. Distinct quotations remain separate. The final synthesis must include exactly those findings with their verified severities. Overall risk must be at least as high as each section rating and each individual severity.
+
+A section or synthesis that fails validation gets one correction attempt. A valid first response with no findings and LOW risk is allowed. An empty correction cannot establish a clean result. If verification remains unresolved, the API returns HTTP 502 with code `ANALYSIS_INCOMPLETE`. The extension shows the error and no scan is saved.
+
+These checks cannot establish whether the model found every risk or interpreted a clause correctly.
 
 ## UML Activity Diagram
 
@@ -465,8 +473,6 @@ The backend test suite covers authentication, authorization, AI analysis, persis
 cd backend
 npm test
 ```
-
-**Latest verified local result: 66 tests passed across 12 suites.**
 
 The automated tests use mocked AI responses where appropriate. Passing tests do not establish the legal accuracy of live model output.
 

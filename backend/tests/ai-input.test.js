@@ -26,6 +26,7 @@ let mongoServer;
 let authToken;
 
 const mockAnalysis = {
+  overallRiskLevel: 'LOW',
   darkPatternsFound: [],
   aiSummary: 'No meaningful consumer risks were identified.'
 };

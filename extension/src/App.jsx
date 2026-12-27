@@ -23,7 +23,11 @@ function App() {
   // Contract scanner state
   const [contractText, setContractText] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
-  const [analysis, setAnalysis] = useState(null);
+  const [report, setReport] = useState(null);
+  const analysis = report?.contractText === contractText && report.sourceUrl === sourceUrl
+    ? report.analysis
+    : null;
+  const overLimit = contractText.length > MAX_CONTRACT_CHARS;
 
   // Loading states
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -122,7 +126,7 @@ function App() {
       setScanHistory([]);
       setContractText('');
       setSourceUrl('');
-      setAnalysis(null);
+      setReport(null);
 
       setError('');
       setAuthMessage('');
@@ -159,7 +163,7 @@ function App() {
         setScanHistory([]);
         setContractText('');
         setSourceUrl('');
-        setAnalysis(null);
+        setReport(null);
       }
 
       setError(err.message || 'Failed to load scan history.');
@@ -189,7 +193,7 @@ function App() {
         setScanHistory([]);
         setContractText('');
         setSourceUrl('');
-        setAnalysis(null);
+        setReport(null);
       }
 
       throw err;
@@ -234,15 +238,13 @@ function App() {
       ) {
         setContractText('');
         setSourceUrl('');
-        setAnalysis(null);
+        setReport(null);
 
         setError('No readable text was found on this webpage.');
         return;
       }
 
-      setContractText(
-        scrapedText.substring(0, MAX_CONTRACT_CHARS)
-      );
+      setContractText(scrapedText);
 
       setSourceUrl(
         typeof tab.url === 'string' &&
@@ -251,14 +253,14 @@ function App() {
           : ''
       );
 
-      setAnalysis(null);
+      setReport(null);
       setError('');
     } catch (err) {
       console.error('Scraping error:', err);
 
       setContractText('');
       setSourceUrl('');
-      setAnalysis(null);
+      setReport(null);
 
       setError(
         'Could not read this webpage. Chrome restricts scraping on certain system pages.'
@@ -270,7 +272,7 @@ function App() {
 
   // Analyze contract through the backend Gemini API.
   const handleAnalyze = async () => {
-    if (isScraping || isAnalyzing) {
+    if (isScraping || isAnalyzing || overLimit) {
       return;
     }
 
@@ -281,7 +283,7 @@ function App() {
 
     setIsAnalyzing(true);
     setError('');
-    setAnalysis(null);
+    setReport(null);
 
     try {
       const token = await getAuthToken();
@@ -320,14 +322,14 @@ function App() {
         setScanHistory([]);
         setContractText('');
         setSourceUrl('');
-        setAnalysis(null);
+        setReport(null);
 
         setError('Your session has expired. Please log in again.');
         return;
       }
 
       if (data.success) {
-        setAnalysis(data.analysis);
+        setReport({ analysis: data.analysis, contractText, sourceUrl });
       } else {
         setError(data.error || 'Failed to analyze contract.');
       }
@@ -476,13 +478,15 @@ function App() {
           <textarea
             className="contract-textarea"
             rows="6"
-            maxLength={MAX_CONTRACT_CHARS}
+            readOnly={isScraping || isAnalyzing}
+            aria-invalid={overLimit}
             placeholder="Paste legal text here..."
             value={contractText}
             onChange={(event) => {
+              setError('');
               setContractText(event.target.value);
               setSourceUrl('');
-              setAnalysis(null);
+              setReport(null);
             }}
             style={{
               width: '100%',
@@ -503,7 +507,7 @@ function App() {
               marginBottom: '12px',
               fontSize: '11px',
               color:
-                contractText.length >= MAX_CONTRACT_CHARS
+                overLimit
                   ? '#dc2626'
                   : '#666',
               textAlign: 'right'
@@ -513,10 +517,17 @@ function App() {
             {MAX_CONTRACT_CHARS.toLocaleString()} characters
           </div>
 
+          {overLimit && (
+            <p role="alert" className="error-message">
+              This text exceeds the {MAX_CONTRACT_CHARS.toLocaleString()} character limit.
+              Select a shorter excerpt to analyze. Only the text you submit will be reviewed.
+            </p>
+          )}
+
           <button
             className="analyze-button"
             onClick={handleAnalyze}
-            disabled={isAnalyzing || isScraping}
+            disabled={isAnalyzing || isScraping || overLimit}
             style={{
               width: '100%',
               padding: '10px',
@@ -582,7 +593,7 @@ function App() {
                   try {
                     await exportAnalysisPdf({
                       analysis,
-                      sourceUrl
+                      sourceUrl: report.sourceUrl
                     });
                   } catch (err) {
                     console.error('PDF export error:', err);
