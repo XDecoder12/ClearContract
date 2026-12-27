@@ -80,9 +80,12 @@ describe('Successful AI analysis', () => {
   // TEST 1: Existing multi-chunk analysis behavior.
   test('analyzes a multi-chunk contract and saves one scan result', async () => {
     const chunkAnalysis = {
+      overallRiskLevel: 'MEDIUM',
       darkPatternsFound: [
         {
           category: 'Automatic Renewal',
+          severity: 'MEDIUM',
+          evidence: 'Automatic renewal clause.',
           explanation:
             'The contract automatically renews unless the user cancels before the renewal date.'
         }
@@ -92,9 +95,12 @@ describe('Successful AI analysis', () => {
     };
 
     const secondChunkAnalysis = {
+      overallRiskLevel: 'MEDIUM',
       darkPatternsFound: [
         {
           category: 'Cancellation Barrier',
+          severity: 'MEDIUM',
+          evidence: 'Cancellation procedure clause.',
           explanation:
             'The cancellation process requires the user to take an additional step before the subscription can end.'
         }
@@ -104,14 +110,19 @@ describe('Successful AI analysis', () => {
     };
 
     const synthesis = {
+      overallRiskLevel: 'MEDIUM',
       darkPatternsFound: [
         {
           category: 'Automatic Renewal',
+          severity: 'MEDIUM',
+          evidence: 'Automatic renewal clause.',
           explanation:
             'The subscription renews automatically unless cancelled before the renewal date.'
         },
         {
           category: 'Cancellation Barrier',
+          severity: 'MEDIUM',
+          evidence: 'Cancellation procedure clause.',
           explanation:
             'The cancellation process includes an additional step that may make ending the subscription less straightforward.'
         }
@@ -155,7 +166,6 @@ describe('Successful AI analysis', () => {
     expect(response.body.success).toBe(true);
     expect(response.body.scanId).toBeDefined();
 
-    // Legacy response format remains supported.
     expect(response.body.analysis).toEqual(synthesis);
 
     expect(mockGetGenerativeModel).toHaveBeenCalledTimes(1);
@@ -190,9 +200,11 @@ describe('Successful AI analysis', () => {
 
     expect(
       savedScan.darkPatternsFound.map(
-        ({ category, explanation }) => ({
+        ({ category, explanation, severity, evidence }) => ({
           category,
-          explanation
+          explanation,
+          severity,
+          evidence
         })
       )
     ).toEqual(synthesis.darkPatternsFound);
@@ -432,7 +444,10 @@ describe('Successful AI analysis', () => {
       'EVIDENCE CORRECTION REQUIRED'
     );
   });
-  test('recovers from invalid synthesis evidence', async () => {
+  test.each([
+    ['fabricated', 'The provider may double prices without notice.'],
+    ['missing', undefined]
+  ])('recovers from %s synthesis evidence', async (_, evidence) => {
     const contractText =
       'The provider may change the subscription price after notice.';
 
@@ -454,7 +469,7 @@ describe('Successful AI analysis', () => {
       darkPatternsFound: [
         {
           ...validAnalysis.darkPatternsFound[0],
-          evidence: 'The provider may double prices without notice.'
+          evidence
         }
       ]
     };
@@ -509,4 +524,31 @@ describe('Successful AI analysis', () => {
     );
   });
 
+});
+
+
+test('a high section rating cannot be lowered when its individual findings are medium', async () => {
+  const contractText = 'Prices can change. Cancellation requires notice.';
+  const section = {
+    overallRiskLevel: 'HIGH',
+    aiSummary: 'Prices can change and cancellation requires notice.',
+    darkPatternsFound: [
+      { category: 'Pricing', severity: 'MEDIUM', explanation: 'Prices may rise.', evidence: 'Prices can change.' },
+      { category: 'Notice', severity: 'MEDIUM', explanation: 'Advance notice is required.', evidence: 'Cancellation requires notice.' }
+    ]
+  };
+  for (const result of [section, { ...section, overallRiskLevel: 'MEDIUM' }, section]) {
+    mockGenerateContent.mockResolvedValueOnce({
+      response: { text: () => JSON.stringify(result) }
+    });
+  }
+
+  const { body } = await request(app)
+    .post('/api/ai/analyze')
+    .set('Authorization', `Bearer ${authToken}`)
+    .send({ contractText })
+    .expect(200);
+
+  expect(body.analysis).toEqual(section);
+  expect(mockGenerateContent).toHaveBeenCalledTimes(3);
 });

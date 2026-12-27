@@ -8,6 +8,13 @@ import {
 } from '../config/prompts.js';
 import ScanResult from '../models/ScanResult.js';
 
+import {
+  checkCoverage,
+  inspectAnalysis,
+  mergeFindings,
+  RISK_LEVELS
+} from '../services/analysisValidation.js';
+
 const router = express.Router();
 
 const MAX_CONTRACT_CHARS = 200000;
@@ -19,7 +26,7 @@ const analysisResponseSchema = {
   properties: {
     overallRiskLevel: {
       type: 'string',
-      enum: ['LOW', 'MEDIUM', 'HIGH']
+      enum: RISK_LEVELS
     },
     darkPatternsFound: {
       type: 'array',
@@ -34,7 +41,7 @@ const analysisResponseSchema = {
           },
           severity: {
             type: 'string',
-            enum: ['LOW', 'MEDIUM', 'HIGH']
+            enum: RISK_LEVELS
           },
           evidence: {
             type: 'string'
@@ -178,209 +185,92 @@ const generateContentWithRetry = async (model, prompt) => {
 };
 
 
-const RISK_LEVELS = ['LOW', 'MEDIUM', 'HIGH'];
-
-const validateAnalysisResult = (analysis) => {
-  if (
-    !analysis ||
-    typeof analysis !== 'object' ||
-    !Array.isArray(analysis.darkPatternsFound) ||
-    typeof analysis.aiSummary !== 'string'
-  ) {
-    return false;
-  }
-
-  // Allow legacy responses used by existing tests and scans.
-  if (
-    analysis.overallRiskLevel !== undefined &&
-    !RISK_LEVELS.includes(analysis.overallRiskLevel)
-  ) {
-    return false;
-  }
-
-  return analysis.darkPatternsFound.every((pattern) => {
-    if (
-      !pattern ||
-      typeof pattern.category !== 'string' ||
-      typeof pattern.explanation !== 'string'
-    ) {
-      return false;
-    }
-
-    if (
-      pattern.severity !== undefined &&
-      !RISK_LEVELS.includes(pattern.severity)
-    ) {
-      return false;
-    }
-
-    if (
-      pattern.evidence !== undefined &&
-      typeof pattern.evidence !== 'string'
-    ) {
-      return false;
-    }
-
-    return true;
-  });
-};
-
-
-
-const normalizeEvidenceWhitespace = (value) => {
-  return value
-    .replace(/\s+/g, ' ')
-    .trim();
-};
-
-const validateEvidenceAgainstText = (analysis, text) => {
-  const normalizedText = normalizeEvidenceWhitespace(text);
-
-  return analysis.darkPatternsFound.every((pattern) => {
-    // Existing legacy responses may not contain evidence.
-    if (pattern.evidence === undefined) {
-      return true;
-    }
-
-    if (
-      typeof pattern.evidence !== 'string' ||
-      pattern.evidence.trim().length === 0
-    ) {
-      return false;
-    }
-
-    const normalizedEvidence =
-      normalizeEvidenceWhitespace(pattern.evidence);
-
-    return normalizedText.includes(normalizedEvidence);
-  });
-};
-
+class IncompleteAnalysisError extends Error {}
 
 const generateVerifiedAnalysis = async (
   model,
   initialPrompt,
-  referenceText
+  referenceText,
+  synthesis
 ) => {
-  const maxEvidenceAttempts = 2;
+  let prompt = initialPrompt;
+  let required = synthesis?.findings ?? new Map();
 
-  for (
-    let attempt = 1;
-    attempt <= maxEvidenceAttempts;
-    attempt += 1
-  ) {
-    const prompt =
-      attempt === 1
-        ? initialPrompt
-        : `${initialPrompt}
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await generateContentWithRetry(model, prompt);
+    const raw = result.response.text();
+    let analysis;
+    try {
+      analysis = JSON.parse(raw);
+    } catch {
+      // A malformed response gets the same single correction as bad evidence.
+      analysis = null;
+    }
+
+    const { verified, issue } = inspectAnalysis(analysis, referenceText);
+    let problem = issue || checkCoverage(verified, required, Boolean(synthesis));
+
+    if (!problem && attempt > 0 && !verified.size) {
+      problem = 'An empty correction cannot establish a clean result.';
+    }
+    if (!problem && synthesis &&
+        RISK_LEVELS.indexOf(analysis.overallRiskLevel) < synthesis.minimumRisk) {
+      problem = 'Overall risk cannot be lower than the highest section risk.';
+    }
+    if (!problem) {
+      return {
+        overallRiskLevel: analysis.overallRiskLevel,
+        aiSummary: analysis.aiSummary,
+        darkPatternsFound: [...verified.values()]
+      };
+    }
+
+    if (attempt === 1) throw new IncompleteAnalysisError(problem);
+
+    // A correction must preserve good findings from a partially invalid chunk.
+    // For synthesis the verified sections remain the only source of truth.
+    if (!synthesis) required = verified;
+    prompt = `${initialPrompt}
 
 EVIDENCE CORRECTION REQUIRED:
-
-The previous response contained at least one quotation
-that could not be verified against the source text.
-
-Generate the analysis again.
-
-Rules:
-- Copy evidence directly from the supplied source.
-- Do not paraphrase or reconstruct quotations.
-- Do not combine separate passages into one quotation.
-- Preserve the wording and punctuation.
-- Omit findings without verifiable evidence.
-- Do not classify the contract as safe merely because
-  supporting evidence cannot be verified.
-- Return only the required JSON object.`;
-
-    const result = await generateContentWithRetry(
-      model,
-      prompt
-    );
-
-    const analysis = JSON.parse(
-      result.response.text()
-    );
-
-    if (!validateAnalysisResult(analysis)) {
-      throw new Error(
-        'AI returned an invalid analysis format.'
-      );
-    }
-
-    if (
-      validateEvidenceAgainstText(
-        analysis,
-        referenceText
-      )
-    ) {
-      return analysis;
-    }
-
-    console.warn(
-      `AI evidence verification failed on attempt ` +
-      `${attempt} of ${maxEvidenceAttempts}.`
-    );
+${problem}
+Return the complete JSON object again. Use exact quotations and preserve
+the verified findings. Do not infer safety from a failed verification.
+${synthesis ? '' : 'Verified findings to retain: ' + JSON.stringify([...required.values()])}`;
   }
-
-  throw new Error(
-    'AI evidence verification failed after correction.'
-  );
 };
 
-
-
-const analyzeContractChunk = async (
-  model,
-  chunk,
-  chunkIndex,
-  totalChunks
-) => {
+const analyzeContractChunk = (model, chunk, chunkIndex, totalChunks) => {
   const prompt = `${contractAnalysisPrompt}
 
-This is section ${chunkIndex + 1} of ${totalChunks}
-of the contract.
-
-Analyze only the text provided in this section.
-
-Do not assume facts from other sections.
+This is section ${chunkIndex + 1} of ${totalChunks} of the contract.
+Analyze only this section. Do not assume facts from other sections.
 
 ${chunk}`;
 
-  return generateVerifiedAnalysis(
-    model,
-    prompt,
-    chunk
-  );
+  return generateVerifiedAnalysis(model, prompt, chunk);
 };
 
-
-
-
-const synthesizeChunkAnalyses = async (
-  model,
-  chunkAnalyses,
-  originalText
-) => {
-  const analysisNotes = chunkAnalyses
-    .map(
-      (analysis, index) => `
-Analysis ${index + 1}:
-
-${JSON.stringify(analysis)}
-`
-    )
-    .join('\n');
-
-  const prompt = `${contractSynthesisPrompt}
-
-${analysisNotes}`;
+const synthesizeChunkAnalyses = (model, chunkAnalyses, originalText) => {
+  const findings = mergeFindings(
+    chunkAnalyses.flatMap((section) => section.darkPatternsFound)
+  );
+  const minimumRisk = Math.max(
+    ...chunkAnalyses.map((section) => RISK_LEVELS.indexOf(section.overallRiskLevel))
+  );
+  const notes = {
+    summaries: chunkAnalyses.map((section) => section.aiSummary),
+    minimumRiskLevel: RISK_LEVELS[minimumRisk],
+    findings: [...findings.values()]
+  };
 
   return generateVerifiedAnalysis(
     model,
-    prompt,
-    originalText
+    contractSynthesisPrompt + JSON.stringify(notes),
+    originalText,
+    { findings, minimumRisk }
   );
 };
-
 
 router.post(
   '/analyze',
@@ -466,26 +356,12 @@ router.post(
         chunkAnalyses.push(chunkAnalysis);
       }
 
-      const synthesis = await synthesizeChunkAnalyses(
+      const { darkPatternsFound, aiSummary, overallRiskLevel } =
+        await synthesizeChunkAnalyses(
           model,
           chunkAnalyses,
           normalizedContractText
         );
-
-      if (
-  !validateEvidenceAgainstText(
-    synthesis,
-    normalizedContractText
-  )
-) {
-  throw new Error(
-    'AI returned evidence not found in the contract.'
-  );
-}
-
-    const darkPatternsFound = synthesis.darkPatternsFound;
-    const aiSummary = synthesis.aiSummary;
-    const overallRiskLevel = synthesis.overallRiskLevel;
 
       const scanResult = new ScanResult({
         userId: req.user.userId,
@@ -503,13 +379,18 @@ router.post(
         analysis: {
           darkPatternsFound,
           aiSummary,
-          ...(overallRiskLevel !== undefined
-            ? { overallRiskLevel }
-            : {})
+          overallRiskLevel
         },
         scanId: scanResult._id
       });
     } catch (error) {
+      if (error instanceof IncompleteAnalysisError) {
+        return res.status(502).json({
+          code: 'ANALYSIS_INCOMPLETE',
+          error: 'Analysis incomplete. We could not verify the findings. No scan was saved. Please try again.'
+        });
+      }
+
       console.error(
         'AI Analysis Error:',
         error
