@@ -192,9 +192,7 @@ function getScanDisplayData(scan) {
     owner: scan.user?.email || 'Unknown account',
     date: formatScanDate(scan.scannedAt),
     findings: patterns.length,
-    categories,
-    summary:
-      typeof scan.aiSummary === 'string' ? scan.aiSummary : ''
+    categories
   };
 }
 
@@ -298,8 +296,7 @@ function OverviewPage({
             scan.website,
             scan.sourceUrl,
             scan.owner,
-            scan.categories.join(' '),
-            scan.summary
+            scan.categories.join(' ')
           ].some((value) => value.toLowerCase().includes(query))
         )
       : mappedScans;
@@ -867,8 +864,7 @@ function ScansPage({
         scan.website,
         scan.sourceUrl,
         scan.owner,
-        scan.categories.join(' '),
-        scan.summary
+        scan.categories.join(' ')
       ].some((value) => value.toLowerCase().includes(query))
     );
   }, [mappedScans, searchQuery]);
@@ -1431,7 +1427,7 @@ function App() {
     }
 
     if (pageId === 'overview' || pageId === 'scans') {
-      if (pageChanged || searchQuery || scansPage !== 1) {
+      if (pageChanged || scansPage !== 1) {
         setScansLoading(true);
       }
 

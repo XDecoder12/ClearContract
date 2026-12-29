@@ -1,3 +1,4 @@
+import { AnalysisTimeout, ProviderUnavailable } from '../services/analysisRequests.js';
 import { jest } from '@jest/globals';
 import request from 'supertest';
 import mongoose from 'mongoose';
@@ -104,15 +105,12 @@ describe('AI contract input handling', () => {
     ).lean();
 
     expect(savedScan).not.toBeNull();
-    expect(savedScan.originalText).toBe(contractText);
+    expect(savedScan).not.toHaveProperty('originalText');
   });
 
-  test('removes null bytes from contract text before analysis and storage', async () => {
+  test('removes null bytes from contract text before analysis', async () => {
     const contractText =
       'First clause\0\r\nSecond clause\0\r\nThird clause';
-
-    const expectedText =
-      'First clause\nSecond clause\nThird clause';
 
     const response = await request(app)
       .post('/api/ai/analyze')
@@ -129,7 +127,7 @@ describe('AI contract input handling', () => {
     ).lean();
 
     expect(savedScan).not.toBeNull();
-    expect(savedScan.originalText).toBe(expectedText);
+    expect(savedScan).not.toHaveProperty('originalText');
 
     const firstGeminiPrompt =
       mockGenerateContent.mock.calls[0][0];
@@ -142,12 +140,9 @@ describe('AI contract input handling', () => {
     expect(firstGeminiPrompt).not.toContain('\r');
   });
 
-  test('normalizes old-style carriage returns before analysis and storage', async () => {
+  test('normalizes old-style carriage returns before analysis', async () => {
     const contractText =
       'First clause\rSecond clause\rThird clause';
-
-    const expectedText =
-      'First clause\nSecond clause\nThird clause';
 
     const response = await request(app)
       .post('/api/ai/analyze')
@@ -164,7 +159,7 @@ describe('AI contract input handling', () => {
     ).lean();
 
     expect(savedScan).not.toBeNull();
-    expect(savedScan.originalText).toBe(expectedText);
+    expect(savedScan).not.toHaveProperty('originalText');
 
     const firstGeminiPrompt =
       mockGenerateContent.mock.calls[0][0];
@@ -175,4 +170,23 @@ describe('AI contract input handling', () => {
 
     expect(firstGeminiPrompt).not.toContain('\r');
   });
+});
+
+test.each([
+  [new AnalysisTimeout(), 504, 'ANALYSIS_TIMEOUT'],
+  [new ProviderUnavailable(), 503, 'ANALYSIS_UNAVAILABLE']
+])('does not save incomplete scans on %p', async (error, status, code) => {
+  mockGenerateContent.mockResolvedValueOnce({
+    response: { text: () => JSON.stringify(mockAnalysis) }
+  }).mockRejectedValueOnce(error);
+
+  const { body } = await request(app)
+    .post('/api/ai/analyze')
+    .set('Authorization', `Bearer ${authToken}`)
+    .send({ contractText: 'Sample agreement' })
+    .expect(status);
+
+  expect(body.code).toBe(code);
+  expect(mockGenerateContent).toHaveBeenCalledTimes(2);
+  expect(await ScanResult.countDocuments()).toBe(0);
 });

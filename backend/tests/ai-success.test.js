@@ -159,7 +159,7 @@ describe('Successful AI analysis', () => {
       .set('Authorization', `Bearer ${authToken}`)
       .send({
         contractText,
-        sourceUrl: 'https://example.com/terms'
+        sourceUrl: 'https://example.com/terms?private=123#fragment'
       })
       .expect(200);
 
@@ -191,12 +191,10 @@ describe('Successful AI analysis', () => {
     );
 
     expect(savedScan.sourceUrl).toBe(
-      'https://example.com/terms'
+      'https://example.com'
     );
 
-    expect(savedScan.originalText).toBe(
-      contractText.trim()
-    );
+    expect(savedScan).not.toHaveProperty('originalText');
 
     expect(
       savedScan.darkPatternsFound.map(
@@ -291,7 +289,7 @@ describe('Successful AI analysis', () => {
       analysis.darkPatternsFound[0].evidence
     );
 
-    expect(savedScan.originalText).toBe(contractText);
+    expect(savedScan).not.toHaveProperty('originalText');
   });
 
   // TEST 3: Accept evidence when only whitespace differs.
@@ -363,7 +361,7 @@ describe('Successful AI analysis', () => {
     );
 
     // Preserve the original contract separately.
-    expect(savedScan.originalText).toBe(contractText);
+    expect(savedScan).not.toHaveProperty('originalText');
   });
   test('recovers from invalid chunk evidence and saves a verified scan', async () => {
     const contractText =

@@ -114,7 +114,9 @@ The application also provides authenticated scan history, PDF reporting and a se
 
 **4. Review and retain results.** Valid analyses are saved in MongoDB and displayed in the extension. Users can revisit them through History or download PDF reports.
 
-An unsuccessful analysis is reported as an error rather than being silently treated as a safe contract.
+History loads 50 scans at a time. Use **Load older scans** to include more records in search, filters and sorting. The personal history API returns a `nextCursor` value. Pass it as the URL-encoded `cursor` query parameter until the server returns `null`.
+
+Each Gemini call has a 30-second limit. The full AI processing stage has a two-minute budget, with four extra attempts shared by transport retries and corrections. Closing the popup can leave a submitted analysis running. Check History before resubmitting. A timeout (HTTP 504) or exhausted retry allowance (HTTP 503) stops processing before saving.
 
 ---
 
@@ -319,7 +321,7 @@ Two primary Mongoose models support the application.
 | Model | Main fields |
 |---|---|
 | `User` | `email`, `password` (hashed), `role`, `createdAt` |
-| `ScanResult` | `userId`, `sourceUrl`, `originalText`, `overallRiskLevel`, `aiSummary`, `darkPatternsFound`, `scannedAt` |
+| `ScanResult` | `userId`, `sourceUrl`, `overallRiskLevel`, `aiSummary`, `darkPatternsFound`, `scannedAt` |
 
 Each entry in `darkPatternsFound` may contain:
 
@@ -526,7 +528,13 @@ The application currently implements:
 - Configurable CORS restrictions
 - Server-side handling of Gemini API credentials
 
-**Privacy consideration:** The backend stores original submitted contract text alongside saved analyses. Contract content is also processed using the Gemini API.
+### Scan privacy
+
+The backend sends submitted text to Gemini. New scans store the website origin (scheme, hostname and port), owner, timestamp, summary, risk level and findings including quotations. The backend no longer saves a separate copy of the full agreement. Quotations and summaries can still contain sensitive information.
+
+The admin activity list includes owner information, website origin, scan time and categories. Personal history retains explanations and supporting quotations for review and PDF exports.
+
+Older records can still contain full text and URLs. History and admin responses omit the full text and reduce source URLs to their origins. PDF exports also use the origin. This change does not migrate or delete existing records. Scans remain available until deleted.
 
 Users should avoid submitting confidential or sensitive agreements without considering these data-handling implications.
 

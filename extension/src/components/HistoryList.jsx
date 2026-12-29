@@ -2,7 +2,9 @@
 import { useState } from 'react';
 import { exportAnalysisPdf } from '../utils/exportReport.js';
 
-function HistoryList({ scans, onDeleteScan }) {
+function HistoryList({
+  scans, onDeleteScan, hasMore, loadingMore, loadError, onLoadMore
+}) {
   const [openScan, setOpenScan] = useState(null);
   const [deletingScanId, setDeletingScanId] = useState(null);
   const [deleteError, setDeleteError] = useState('');
@@ -148,9 +150,19 @@ function HistoryList({ scans, onDeleteScan }) {
             color: '#666'
           }}
         >
-          Showing {filteredScans.length} of {scans.length} scans
+          Showing {filteredScans.length} of {scans.length} loaded scans.
+          {hasMore && ' Search and filters apply to loaded scans.'}
         </p>
       </div>
+
+      {hasMore && (
+        <div style={{ marginBottom: '12px' }}>
+          <button type="button" disabled={loadingMore || !!deletingScanId} onClick={onLoadMore}>
+            {loadingMore ? 'Loading…' : 'Load older scans'}
+          </button>
+          {loadError && <p role="alert">{loadError}</p>}
+        </div>
+      )}
 
       {/* Delete or PDF export error */}
       {deleteError && (
@@ -166,7 +178,7 @@ function HistoryList({ scans, onDeleteScan }) {
       )}
 
       {/* Empty history */}
-      {scans.length === 0 && (
+      {scans.length === 0 && !hasMore && (
         <p>No scans found yet.</p>
       )}
 
