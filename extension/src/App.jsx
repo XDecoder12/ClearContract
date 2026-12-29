@@ -1,3 +1,4 @@
+import { sourceOrigin } from './utils/sourceOrigin.js';
 
 import { useEffect, useState } from 'react';
 import './App.css';
@@ -52,6 +53,7 @@ function App() {
 
   // Saved scans
   const [scanHistory, setScanHistory] = useState([]);
+  const [nextCursor, setNextCursor] = useState(null);
 
   // Popup navigation
   const [activeTab, setActiveTab] = useState('scanner');
@@ -137,18 +139,23 @@ function App() {
   };
 
   // Fetch previously saved scans.
-  const handleShowHistory = async () => {
+  const handleShowHistory = async (cursor = null) => {
     if (isLoadingHistory) {
       return;
     }
 
     setError('');
+    if (!cursor) {
+      setScanHistory([]);
+      setNextCursor(null);
+    }
     setActiveTab('history');
     setIsLoadingHistory(true);
 
     try {
-      const scans = await getScanHistory();
-      setScanHistory(scans);
+      const page = await getScanHistory(cursor);
+      setScanHistory(previous => cursor ? [...previous, ...page.scans] : page.scans);
+      setNextCursor(page.nextCursor);
     } catch (err) {
       console.error('Scan history error:', err);
 
@@ -246,12 +253,7 @@ function App() {
 
       setContractText(scrapedText);
 
-      setSourceUrl(
-        typeof tab.url === 'string' &&
-        /^https?:\/\//i.test(tab.url)
-          ? tab.url
-          : ''
-      );
+      setSourceUrl(sourceOrigin(tab.url));
 
       setReport(null);
       setError('');
@@ -446,8 +448,9 @@ function App() {
               color: '#666'
             }}
           >
-            Paste any terms or contract clauses below to scan
-            for hidden risks.
+            Paste terms or read the current page. Review the text before sending it to Gemini.
+            History saves the site, summary, findings and quotations. Admins can see
+            your email, site, scan time and risk categories.
           </p>
 
           <button
@@ -682,11 +685,11 @@ function App() {
             Scan History
           </h3>
 
-          {isLoadingHistory ? (
+          {isLoadingHistory && !nextCursor ? (
             <p style={{ fontSize: '13px', color: '#666' }}>
               Loading your scan history...
             </p>
-          ) : error ? (
+          ) : error && !nextCursor ? (
             <p className="error-message">
               {error}
             </p>
@@ -700,6 +703,10 @@ function App() {
             >
               <HistoryList
                 scans={scanHistory}
+                hasMore={Boolean(nextCursor)}
+                loadingMore={isLoadingHistory}
+                loadError={error}
+                onLoadMore={() => handleShowHistory(nextCursor)}
                 onDeleteScan={handleDeleteScan}
               />
             </div>

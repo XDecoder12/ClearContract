@@ -1,38 +1,32 @@
 import mongoose from 'mongoose';
 
 const scanResultSchema = new mongoose.Schema({
-  userId: { 
-    type: mongoose.Schema.Types.ObjectId, 
+  userId: {
+    type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
     required: true
   },
-  sourceUrl: { 
-    type: String 
-  },
-  originalText: { 
-    type: String, 
-    required: true 
-  },
+  sourceUrl: String,
   darkPatternsFound: [{
-  category: String,
-  explanation: String,
-  severity: {
+    category: String,
+    explanation: String,
+    severity: {
+      type: String,
+      enum: ['LOW', 'MEDIUM', 'HIGH']
+    },
+    evidence: String
+  }],
+  overallRiskLevel: {
     type: String,
     enum: ['LOW', 'MEDIUM', 'HIGH']
   },
-  evidence: String
-}],
-overallRiskLevel: {
-  type: String,
-  enum: ['LOW', 'MEDIUM', 'HIGH']
-},
-aiSummary: {
-  type: String
-},
-  scannedAt: { 
-    type: Date, 
-    default: Date.now 
+  aiSummary: String,
+  scannedAt: {
+    type: Date,
+    default: Date.now
   }
 });
+
+scanResultSchema.index({ userId: 1, scannedAt: -1, _id: -1 });
 
 export default mongoose.model('ScanResult', scanResultSchema);

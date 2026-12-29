@@ -1,3 +1,4 @@
+import { sourceOrigin } from '../services/sourceOrigin.js';
 import express from 'express';
 
 import authenticateToken from '../middleware/auth.js';
@@ -249,7 +250,7 @@ router.get('/scans', async (req, res) => {
 
       ScanResult.find({})
         .select(
-          '_id userId sourceUrl aiSummary darkPatternsFound scannedAt'
+          '_id userId sourceUrl darkPatternsFound.category scannedAt'
         )
         .populate({
           path: 'userId',
@@ -271,9 +272,8 @@ router.get('/scans', async (req, res) => {
           }
         : null,
 
-      sourceUrl: scan.sourceUrl,
-      aiSummary: scan.aiSummary,
-      darkPatternsFound: scan.darkPatternsFound,
+      sourceUrl: sourceOrigin(scan.sourceUrl),
+      darkPatternsFound: (scan.darkPatternsFound || []).map(({ category }) => ({ category })),
       scannedAt: scan.scannedAt
     }));
 

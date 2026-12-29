@@ -1,3 +1,9 @@
+import {
+  AnalysisTimeout,
+  ProviderUnavailable,
+  createAnalysisRequests
+} from '../services/analysisRequests.js';
+import { sourceOrigin } from '../services/sourceOrigin.js';
 import express from 'express';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
@@ -109,30 +115,6 @@ const normalizeContractText = (text) => {
     .trim();
 };
 
-const validateAndNormalizeSourceUrl = (sourceUrl) => {
-  if (sourceUrl === undefined) {
-    return undefined;
-  }
-
-  const trimmedUrl = sourceUrl.trim();
-
-  if (trimmedUrl === '') {
-    return '';
-  }
-
-  try {
-    const parsedUrl = new URL(trimmedUrl);
-
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-      throw new Error('Unsupported URL protocol.');
-    }
-
-    return parsedUrl.toString();
-  } catch {
-    throw new Error('Invalid source URL.');
-  }
-};
-
 const createAnalysisModel = () => {
   const genAI = new GoogleGenerativeAI(
     process.env.GEMINI_API_KEY
@@ -147,48 +129,10 @@ const createAnalysisModel = () => {
   });
 };
 
-const sleep = (ms) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
-const isRetryableGeminiError = (error) => {
-  const status = error?.status;
-
-  return (
-    status === 429 ||
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504
-  );
-};
-
-const generateContentWithRetry = async (model, prompt) => {
-  const maxAttempts = 3;
-  const delays = [1000, 2500];
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      return await model.generateContent(prompt);
-    } catch (error) {
-      if (
-        !isRetryableGeminiError(error) ||
-        attempt === maxAttempts
-      ) {
-        throw error;
-      }
-
-      await sleep(delays[attempt - 1]);
-    }
-  }
-
-  throw new Error('AI request failed after all retry attempts.');
-};
-
-
 class IncompleteAnalysisError extends Error {}
 
 const generateVerifiedAnalysis = async (
-  model,
+  requests,
   initialPrompt,
   referenceText,
   synthesis
@@ -197,7 +141,7 @@ const generateVerifiedAnalysis = async (
   let required = synthesis?.findings ?? new Map();
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const result = await generateContentWithRetry(model, prompt);
+    const result = await requests.generate(prompt, attempt > 0);
     const raw = result.response.text();
     let analysis;
     try {
@@ -240,7 +184,7 @@ ${synthesis ? '' : 'Verified findings to retain: ' + JSON.stringify([...required
   }
 };
 
-const analyzeContractChunk = (model, chunk, chunkIndex, totalChunks) => {
+const analyzeContractChunk = (requests, chunk, chunkIndex, totalChunks) => {
   const prompt = `${contractAnalysisPrompt}
 
 This is section ${chunkIndex + 1} of ${totalChunks} of the contract.
@@ -248,10 +192,10 @@ Analyze only this section. Do not assume facts from other sections.
 
 ${chunk}`;
 
-  return generateVerifiedAnalysis(model, prompt, chunk);
+  return generateVerifiedAnalysis(requests, prompt, chunk);
 };
 
-const synthesizeChunkAnalyses = (model, chunkAnalyses, originalText) => {
+const synthesizeChunkAnalyses = (requests, chunkAnalyses, originalText) => {
   const findings = mergeFindings(
     chunkAnalyses.flatMap((section) => section.darkPatternsFound)
   );
@@ -265,7 +209,7 @@ const synthesizeChunkAnalyses = (model, chunkAnalyses, originalText) => {
   };
 
   return generateVerifiedAnalysis(
-    model,
+    requests,
     contractSynthesisPrompt + JSON.stringify(notes),
     originalText,
     { findings, minimumRisk }
@@ -321,22 +265,16 @@ router.post(
         });
       }
 
-      let normalizedSourceUrl;
-
-      try {
-        normalizedSourceUrl =
-          validateAndNormalizeSourceUrl(sourceUrl);
-      } catch (error) {
-        return res.status(400).json({
-          error: error.message
-        });
+      const normalizedSourceUrl = sourceOrigin(sourceUrl);
+      if (sourceUrl?.trim() && !normalizedSourceUrl) {
+        return res.status(400).json({ error: 'Invalid source URL.' });
       }
 
       const contractChunks = splitContractIntoChunks(
         normalizedContractText
       );
 
-      const model = createAnalysisModel();
+      const requests = createAnalysisRequests(createAnalysisModel());
 
       const chunkAnalyses = [];
 
@@ -347,7 +285,7 @@ router.post(
       ) {
         const chunkAnalysis =
           await analyzeContractChunk(
-            model,
+            requests,
             contractChunks[i],
             i,
             contractChunks.length
@@ -358,15 +296,15 @@ router.post(
 
       const { darkPatternsFound, aiSummary, overallRiskLevel } =
         await synthesizeChunkAnalyses(
-          model,
+          requests,
           chunkAnalyses,
           normalizedContractText
         );
 
+      requests.remainingTime();
       const scanResult = new ScanResult({
         userId: req.user.userId,
         sourceUrl: normalizedSourceUrl,
-        originalText: normalizedContractText,
         darkPatternsFound,
         overallRiskLevel,
         aiSummary
@@ -384,6 +322,18 @@ router.post(
         scanId: scanResult._id
       });
     } catch (error) {
+      if (error instanceof AnalysisTimeout) {
+        return res.status(504).json({
+          code: 'ANALYSIS_TIMEOUT',
+          error: 'Analysis timed out. No scan was saved. Try a shorter excerpt.'
+        });
+      }
+      if (error instanceof ProviderUnavailable) {
+        return res.status(503).json({
+          code: 'ANALYSIS_UNAVAILABLE',
+          error: 'Analysis could not finish within the retry limit. No scan was saved. Try again later.'
+        });
+      }
       if (error instanceof IncompleteAnalysisError) {
         return res.status(502).json({
           code: 'ANALYSIS_INCOMPLETE',
@@ -391,10 +341,8 @@ router.post(
         });
       }
 
-      console.error(
-        'AI Analysis Error:',
-        error
-      );
+      // Provider and validation errors can include submitted text.
+      console.error('AI analysis failed', error?.name, error?.status);
 
       res.status(500).json({
         error: 'Failed to analyze the contract.'

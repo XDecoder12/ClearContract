@@ -177,7 +177,7 @@ describe('Admin authorization', () => {
     await ScanResult.create([
       {
         userId: member._id,
-        sourceUrl: 'https://example.com/terms',
+        sourceUrl: 'https://example.com/terms?private=123#fragment',
         originalText: 'Example contract one',
         darkPatternsFound: [
           {
@@ -277,13 +277,15 @@ describe('Admin authorization', () => {
 
     const member = await registerUser('scan-owner@example.com');
 
-    await ScanResult.create({
+    await ScanResult.collection.insertOne({
+      scannedAt: new Date(),
       userId: member._id,
-      sourceUrl: 'https://example.com/terms',
+      sourceUrl: 'https://example.com/terms?private=123#fragment',
       originalText: 'Sensitive raw contract text',
       darkPatternsFound: [
         {
           category: 'Hidden Fee',
+          evidence: 'Private quote',
           explanation: 'An additional fee may apply.'
         }
       ],
@@ -304,11 +306,11 @@ describe('Admin authorization', () => {
     );
 
     expect(response.body.scans[0].sourceUrl).toBe(
-      'https://example.com/terms'
+      'https://example.com'
     );
 
-    expect(response.body.scans[0].darkPatternsFound[0].category)
-      .toBe('Hidden Fee');
+    expect(response.body.scans[0].darkPatternsFound).toEqual([{ category: 'Hidden Fee' }]);
+    expect(response.body.scans[0]).not.toHaveProperty('aiSummary');
 
     expect(response.body.scans[0]).not.toHaveProperty(
       'originalText'

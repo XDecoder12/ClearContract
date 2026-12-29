@@ -331,10 +331,39 @@ describe('Scan history', () => {
     expect(response.body.scans).toEqual([]);
   });
 
-  test('returns only scans belonging to the authenticated user', async () => {
+  test('paginates tied timestamps by owner even after deleting the cursor row', async () => {
+    const scannedAt = new Date();
+    const rows = await ScanResult.insertMany(Array.from({ length: 51 }, (_, i) => ({
+      userId, scannedAt, aiSummary: String(i)
+    })));
     await ScanResult.create({
-      userId,
-      sourceUrl: 'https://example.com/terms',
+      userId: new mongoose.Types.ObjectId(),
+      scannedAt: new Date(scannedAt.getTime() - 1),
+      aiSummary: 'Another owner'
+    });
+    const read = cursor => request(app)
+      .get('/api/scans')
+      .query(cursor ? { cursor } : {})
+      .set('Authorization', `Bearer ${authToken}`);
+
+    const first = (await read().expect(200)).body;
+    expect(first.scans).toHaveLength(50);
+    expect(first.nextCursor).toBeTruthy();
+    await request(app).delete('/api/scans/' + first.scans.at(-1)._id)
+      .set('Authorization', `Bearer ${authToken}`).expect(200);
+
+    const second = (await read(first.nextCursor).expect(200)).body;
+    expect(second.scans.map(scan => scan._id)).toEqual([rows[0].id]);
+    expect(second.nextCursor).toBeNull();
+    expect(new Set([...first.scans, ...second.scans].map(s => s._id)).size).toBe(51);
+    await read('invalid').expect(400);
+  });
+
+  test('returns only scans belonging to the authenticated user', async () => {
+    await ScanResult.collection.insertOne({
+      scannedAt: new Date(),
+      userId: new mongoose.Types.ObjectId(userId),
+      sourceUrl: 'https://example.com/terms?private=123#fragment',
       originalText: 'Example terms',
       darkPatternsFound: [
         {
@@ -366,7 +395,7 @@ describe('Scan history', () => {
     expect(response.body.success).toBe(true);
     expect(response.body.scans).toHaveLength(1);
     expect(response.body.scans[0].sourceUrl).toBe(
-      'https://example.com/terms'
+      'https://example.com'
     );
 
     expect(response.body.scans[0].originalText).toBeUndefined();
@@ -376,7 +405,7 @@ test('deletes a scan belonging to the authenticated user', async () => {
   // 1. Create a sample scan in our test database.
   const scan = await ScanResult.create({
     userId,
-    sourceUrl: 'https://example.com/terms',
+    sourceUrl: 'https://example.com/terms?private=123#fragment',
     originalText: 'Example contract for deletion',
     darkPatternsFound: [],
     aiSummary: 'Example analysis'

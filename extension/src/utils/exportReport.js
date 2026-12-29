@@ -1,3 +1,4 @@
+import { sourceOrigin } from './sourceOrigin.js';
 
 export const exportAnalysisPdf = async ({
   analysis,
@@ -97,7 +98,7 @@ export const exportAnalysisPdf = async ({
 
   // Contract source
   writeText(
-    `Source: ${sourceUrl || 'Manual contract scan'}`,
+    `Source: ${sourceOrigin(sourceUrl) || 'Manual contract scan'}`,
     {
       size: 9,
       spacing: 10
